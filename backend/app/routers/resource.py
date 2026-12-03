@@ -10,11 +10,14 @@ from fastapi.responses import StreamingResponse
 
 from app.schemas import ActionPayload, ActionResult, EntryPayload, PageResult
 from app.services import service_for
+from app.store import INTERNAL_MODULES
 
 router = APIRouter(prefix="/api", tags=["业务资源"])
 
 
 def require_service(module: str):
+    if module in INTERNAL_MODULES:
+        raise HTTPException(status_code=404, detail=f"内部登记簿不通过通用资源接口访问：{module}")
     service = service_for(module)
     if service is None:
         raise HTTPException(status_code=404, detail=f"未知业务模块：{module}")
@@ -94,5 +97,9 @@ def create_entry(module: str, payload: EntryPayload) -> ActionResult:
 @router.post("/{module}/{entry_id}/actions", response_model=ActionResult)
 def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult:
     service = require_service(module)
-    entry, message = service.run_action(entry_id, payload.action.strip())
+    try:
+        entry, message = service.run_action(entry_id, payload.action.strip(), payload.remark)
+    except TypeError:
+        # 兼容未扩展 remark 参数的领域服务。
+        entry, message = service.run_action(entry_id, payload.action.strip())
     return ActionResult(ok=entry is not None, message=message, entry=entry)

@@ -110,3 +110,53 @@ export async function loadHabitatOverview(): Promise<any> {
   if (!response.ok) throw new Error('栖息地数据读取失败')
   return await response.json()
 }
+
+// ── 模型验证：海风观测判定、整段/限定受理、重开、补采、历史追溯 ──
+
+async function verificationPost(path: string, payload: Record<string, unknown> = {}): Promise<any> {
+  const response = await request(path, { method: 'POST', body: JSON.stringify(payload) })
+  const body = await response.json()
+  if (!response.ok) throw new Error(body.detail ?? '验证操作失败')
+  return body
+}
+
+/** 验证接口：逐分钟海风观测判定（同站来源、零值出处、邻站排除） */
+export async function loadWindJudgment(modelId: number): Promise<any> {
+  const response = await request(`/api/verification/models/${modelId}/wind-judgment`)
+  if (!response.ok) throw new Error('海风观测判定读取失败')
+  return await response.json()
+}
+
+/** 整段受理原申请时窗；缺测则验证受阻并生成补采任务 */
+export async function registerFullVerification(modelId: number, remark?: string): Promise<any> {
+  return verificationPost(`/api/verification/models/${modelId}/full`, { remark })
+}
+
+/** 抽出有证据的连续区段做限定验证（航前判断） */
+export async function registerLimitedVerification(
+  modelId: number,
+  start: string,
+  end: string,
+  remark?: string,
+): Promise<any> {
+  return verificationPost(`/api/verification/models/${modelId}/limited`, { start, end, remark })
+}
+
+/** 在原申请点重开验证，沿用原时窗与送验链路 */
+export async function reopenVerification(modelId: number, remark?: string): Promise<any> {
+  return verificationPost(`/api/verification/models/${modelId}/reopen`, { remark })
+}
+
+/** 补采任务：仅覆盖缺测/失联时刻 */
+export async function loadSupplementTasks(modelId: number): Promise<any> {
+  const response = await request(`/api/verification/models/${modelId}/supplement-tasks`)
+  if (!response.ok) throw new Error('补采任务读取失败')
+  return await response.json()
+}
+
+/** 历史追溯：人工/自动资料引用与离线排查分开留存 */
+export async function loadVerificationHistory(modelId: number): Promise<any> {
+  const response = await request(`/api/verification/models/${modelId}/history`)
+  if (!response.ok) throw new Error('验证历史读取失败')
+  return await response.json()
+}

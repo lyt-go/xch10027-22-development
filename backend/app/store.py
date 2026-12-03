@@ -9,6 +9,9 @@ import sqlite3
 
 from app.seed import SEED_ROWS
 
+# 内部登记簿：仅领域服务/专用接口读写，不进入业务模块导航、概览和通用资源路由。
+INTERNAL_MODULES = {"model_verification", "supplement_task"}
+
 
 class Store:
     def __init__(self):
@@ -53,6 +56,10 @@ class Store:
         return json.loads(row[0]) if row else []
 
     def module_names(self):
+        return sorted(name for name in SEED_ROWS if name not in INTERNAL_MODULES)
+
+    def all_module_names(self):
+        """含内部登记簿在内的全部模块键。"""
         return sorted(SEED_ROWS)
 
     def rows(self, module):
@@ -72,6 +79,8 @@ class Store:
             for key, encoded in db.execute(
                 "SELECT name, records FROM modules ORDER BY name"
             ):
+                if key in INTERNAL_MODULES:
+                    continue
                 rows = json.loads(encoded)
                 modules.append(
                     dict(

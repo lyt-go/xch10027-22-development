@@ -93,6 +93,7 @@
     </form><div class="table-scroll"><table class="data-table">
       <thead>
         <tr>
+          <th v-if="meta.key === 'model_simulation'">验证详情</th>
           <th v-for="column in meta.fields" :key="column">{{ column }}</th>
           <th>当前状态</th>
           <th>跨模块链接</th>
@@ -101,8 +102,18 @@
       </thead>
       <tbody>
         <tr v-for="row in rows" :key="String(row.id)" :data-testid="`row-${row.id}`" :data-status="String(row.status)">
+          <td v-if="meta.key === 'model_simulation'">
+            <button class="link" type="button" :data-testid="`open-verification-${row.id}`" @click="verification.openPanel(row)">
+              验证详情
+            </button>
+          </td>
           <td v-for="column in meta.fields" :key="column">{{ row[column] ?? '—' }}</td>
-          <td>{{ row.status }}</td>
+          <td>
+            {{ row.status }}
+            <span v-if="meta.key === 'meteorological_obs' && row._wind_judgment" class="wind-tag" :class="windTagClass(row._wind_judgment)">
+              {{ row._wind_judgment }}
+            </span>
+          </td>
           <td class="cross-links-cell"><span class="cross-link-tag" v-for="(link, lk) in extractCrossLinks(row)" :key="String(lk)">{{ link }}</span></td>
           <td class="row-actions">
             <button
@@ -118,12 +129,147 @@
           </td>
         </tr>
         <tr v-if="!rows.length">
-          <td :colspan="meta.fields.length + 3" class="empty-state">
+          <td :colspan="meta.fields.length + 3 + (meta.key === 'model_simulation' ? 1 : 0)" class="empty-state">
             暂无{{ meta.name }}数据，可先登记{{ meta.entity }}
           </td>
         </tr>
       </tbody>
     </table></div>
+    <!-- 模型验证详情面板：海风观测判定、整段/限定受理、重开、补采与追溯 -->
+    <div v-if="meta.key === 'model_simulation' && verification.showPanel" class="modal-backdrop" data-testid="verification-panel">
+      <section class="modal verification-modal">
+        <header class="verification-head">
+          <div>
+            <h3>模型验证详情 · {{ verification.currentModel?.模拟主题 }}</h3>
+            <p class="verification-sub">
+              关联站点：{{ verification.currentModel?.关联站点 || '—' }} ｜
+              原申请时窗：{{ verification.currentModel?.验证时窗开始 || '—' }} 至
+              {{ verification.currentModel?.验证时窗结束 || '—' }} ｜
+              当前状态：{{ verification.history?.current_status || verification.currentModel?.status }}
+            </p>
+          </div>
+          <button class="btn ghost" type="button" @click="verification.closePanel()">关闭</button>
+        </header>
+
+        <p v-if="verification.panelError" class="error-text">{{ verification.panelError }}</p>
+        <p v-if="verification.panelMessage" class="ok-text">{{ verification.panelMessage }}</p>
+
+        <div v-if="verification.judgment" class="judgment-summary">
+          <article class="judge-card"><strong>时窗分钟数</strong><span>{{ verification.judgment.total_minutes }}</span></article>
+          <article class="judge-card calm"><strong>静风零值</strong><span>{{ verification.judgment.counts['静风零值'] }}</span></article>
+          <article class="judge-card"><strong>有效观测</strong><span>{{ verification.judgment.counts['有效观测'] }}</span></article>
+          <article class="judge-card gap"><strong>设备失联</strong><span>{{ verification.judgment.counts['设备失联'] }}</span></article>
+          <article class="judge-card gap"><strong>待补采</strong><span>{{ verification.judgment.counts['待补采'] }}</span></article>
+          <article class="judge-card" :class="verification.judgment.ready_for_full_verification ? 'calm' : 'gap'">
+            <strong>整段验证</strong><span>{{ verification.judgment.ready_for_full_verification ? '可受理' : '受阻' }}</span>
+          </article>
+        </div>
+
+        <div class="verification-actions">
+          <button class="btn primary" type="button" data-testid="action-full" @click="verification.submitFull()">整段受理（原申请点送验）</button>
+          <button class="btn" type="button" data-testid="action-limited" :disabled="!verification.judgment?.ready_for_limited_verification" @click="verification.submitLimited()">
+            限定验证（航前判断）
+          </button>
+          <button class="btn" type="button" data-testid="action-reopen" @click="verification.submitReopen()">重开原验证</button>
+          <button class="btn ghost" type="button" @click="verification.refresh()">刷新判定</button>
+        </div>
+
+        <div class="limited-range">
+          <label><span>限定区段开始</span>
+            <input v-model="verification.limitedStart" data-testid="limited-start" placeholder="YYYY-MM-DD HH:MM" />
+          </label>
+          <label><span>限定区段结束</span>
+            <input v-model="verification.limitedEnd" data-testid="limited-end" placeholder="YYYY-MM-DD HH:MM" />
+          </label>
+        </div>
+
+        <h4 class="section-title">逐分钟海风观测判定（仅采信同站资料）</h4>
+        <div class="table-scroll compact">
+          <table class="data-table">
+            <thead>
+              <tr><th>时刻</th><th>判定</th><th>来源</th><th>风速</th><th>核验状态</th><th>证据出处</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="slot in verification.judgment.timeline" :key="slot.minute" :data-judgment="slot.judgment">
+                <td>{{ slot.minute }}</td>
+                <td><span class="wind-tag" :class="windTagClass(slot.judgment)">{{ slot.judgment }}</span></td>
+                <td>{{ slot.source || '—' }}</td>
+                <td>{{ slot.wind_speed || '—' }}</td>
+                <td>{{ slot.verify_status || '—' }}</td>
+                <td>{{ slot.evidence_note }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div v-if="verification.judgment.excluded_neighbor_records?.length" class="neighbor-box">
+          <h4 class="section-title">邻站资料（已排除，不得混入本站核验）</h4>
+          <ul>
+            <li v-for="(item, idx) in verification.judgment.excluded_neighbor_records" :key="idx">
+              {{ item.minute }} ｜ {{ item.station }} ｜ 风速 {{ item.wind_speed }} ｜ {{ item.reason }}
+            </li>
+          </ul>
+        </div>
+
+        <h4 class="section-title">接班组补采任务（不占用已有合格资料时刻）</h4>
+        <p class="muted">共 {{ verification.supplement?.total ?? 0 }} 条，待办 {{ verification.supplement?.open ?? 0 }} 条</p>
+        <div class="table-scroll compact">
+          <table class="data-table">
+            <thead>
+              <tr><th>缺测时刻</th><th>异常原因</th><th>状态</th><th>班次</th><th>说明</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="task in verification.supplement?.tasks ?? []" :key="task.id">
+                <td>{{ task.target_minute }}</td>
+                <td>{{ task.异常原因 }}</td>
+                <td>{{ task.状态 }}</td>
+                <td>{{ task.班次 }}</td>
+                <td>{{ task.备注说明 }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h4 class="section-title">验证历史与资料追溯</h4>
+        <div class="history-list">
+          <article v-for="record in verification.history?.verification_records ?? []" :key="record.id" class="history-card">
+            <header>
+              <strong>第{{ record.attempt_no }}次送验 · {{ record.受理方式 }}</strong>
+              <span>{{ record.created_at }} ｜ {{ record.operator }}</span>
+            </header>
+            <p>结论：{{ record.outcome }} ｜ 合格 {{ record.usable_minutes }}/{{ record.total_minutes }} 分钟
+              <template v-if="record.limited_start"> ｜ 限定区段 {{ record.limited_start }} 至 {{ record.limited_end }}</template>
+            </p>
+            <details>
+              <summary>采用的同站人工/自动资料（{{ record.citations.length }} 条）</summary>
+              <ul>
+                <li v-for="cite in record.citations" :key="cite.meteo_id">
+                  {{ cite.minute }} ｜ {{ cite.source }} ｜ 风速 {{ cite.wind_speed }} ｜ {{ cite.verify_status }} ｜ 核验人 {{ cite.verifier || '—' }}
+                </li>
+              </ul>
+            </details>
+            <details v-if="record.excluded_neighbor_records?.length">
+              <summary>被排除的邻站资料（{{ record.excluded_neighbor_records.length }} 条）</summary>
+              <ul>
+                <li v-for="(item, idx) in record.excluded_neighbor_records" :key="idx">
+                  {{ item.minute }} ｜ {{ item.station }} ｜ {{ item.reason }}
+                </li>
+              </ul>
+            </details>
+          </article>
+        </div>
+
+        <div v-if="verification.history?.offline_investigations?.length" class="offline-box">
+          <h4 class="section-title">离线排查（与模型采用资料分开留存）</h4>
+          <ul>
+            <li v-for="item in verification.history.offline_investigations" :key="item.meteo_id">
+              {{ item.minute }} ｜ {{ item.source }} ｜ {{ item.verify_status }} ｜ {{ item.note }}
+            </li>
+          </ul>
+        </div>
+      </section>
+    </div>
+
     <div v-if="showCreate" class="modal-backdrop" data-testid="create-modal">
       <form class="modal" @submit.prevent="submitCreate">
         <h3>登记{{ meta.entity }}</h3>
@@ -149,6 +295,7 @@
 
 <script setup lang="ts">
 import { useWorkbench } from '@/composables/useWorkbench'
+import { useVerificationPanel } from '@/composables/useVerificationPanel'
 
 const props = defineProps<{ moduleKey: string }>()
 
@@ -174,7 +321,16 @@ const {
   openCreate,
   submitCreate,
   runAction,
+  reload,
 } = useWorkbench(props.moduleKey)
+
+const verification = useVerificationPanel(reload)
+
+function windTagClass(judgment: string): string {
+  if (judgment.includes('静风')) return 'wind-calm'
+  if (judgment.includes('失联') || judgment.includes('待补采')) return 'wind-gap'
+  return 'wind-valid'
+}
 </script>
 
 <style scoped>
@@ -316,4 +472,134 @@ const {
   display: block;
   margin: 1px 0;
 }
+.wind-tag {
+  display: inline-block;
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  margin-left: 4px;
+  white-space: nowrap;
+}
+.wind-calm { background: #e8f8f0; color: #1e8449; border: 1px solid #27ae60; }
+.wind-valid { background: #e8f4fd; color: #2471a3; border: 1px solid #3498db; }
+.wind-gap { background: #fde8e8; color: #c0392b; border: 1px solid #e74c3c; }
+.verification-modal {
+  width: min(980px, 100%);
+  max-height: 92vh;
+}
+.verification-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.verification-sub {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: #666;
+}
+.ok-text { color: #1e8449; font-size: 13px; }
+.judgment-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 8px;
+  margin: 12px 0;
+}
+.judge-card {
+  background: #f8fafc;
+  border: 1px solid #d5dbdf;
+  border-radius: 6px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: #555;
+}
+.judge-card span { font-size: 18px; font-weight: 700; color: #1a5276; }
+.judge-card.calm { border-left: 3px solid #27ae60; }
+.judge-card.gap { border-left: 3px solid #e74c3c; }
+.verification-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0;
+}
+.limited-range {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.limited-range label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: #555;
+}
+.limited-range input {
+  min-width: 180px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.section-title {
+  margin: 16px 0 8px;
+  font-size: 14px;
+  color: #1a5276;
+  border-left: 3px solid #3498db;
+  padding-left: 8px;
+}
+.table-scroll.compact {
+  max-height: 280px;
+  overflow: auto;
+}
+.table-scroll.compact .data-table {
+  font-size: 12px;
+}
+.neighbor-box,
+.offline-box {
+  background: #fef5e7;
+  border: 1px solid #f39c12;
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin: 10px 0;
+  font-size: 12px;
+}
+.neighbor-box ul,
+.offline-box ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+.history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.history-card {
+  border: 1px solid #d5dbdf;
+  border-radius: 8px;
+  padding: 10px 14px;
+  background: #fbfcfd;
+  font-size: 12px;
+}
+.history-card header {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: #1a5276;
+  margin-bottom: 6px;
+}
+.history-card details {
+  margin-top: 6px;
+}
+.history-card ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  max-height: 160px;
+  overflow: auto;
+}
+.muted { color: #777; font-size: 12px; }
 </style>
